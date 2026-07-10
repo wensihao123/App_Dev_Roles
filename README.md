@@ -117,6 +117,32 @@ artifact 不放本规范仓库,而是放在**每个应用项目自己**的 `harn
    人类只看它就知道功能走到哪、该开哪个 role。**每个 role 干完活必须更新它**(已写进
    各 role 的 workflow,是 done 的一部分)。模版见 `templates/HANDOFF.md`。
 
+## 功能进度记号 + 验收回环(写死,每功能严格照走)
+
+全 harness 用**同一套三态记号** `[ ]` 未开始 · `[~]` 进行中 · `[x]` 完成或确认不需要——
+PLAN 步骤、REVIEW must-fix、UI-ACCEPTANCE 修复项、DEPLOY-STEPS 步骤、QA-RESULTS 缺陷、
+HANDOFF 管线状态表的每个阶段都用它,一眼可读、可冷启动接手。
+
+会来回跑的环有**四处**,结构相同:出规格/产物 → 对方执行 → 验收 → 不过则「带记号的待办 + 退回」
+→ 复验 → 闭合。**通用闭合原则:验收方那一行 `[x]` 当且仅当没有 open 待办**(待办用三态记号,
+执行方逐条翻 `[x]`,复验只核待办是否真消 + 有无新问题;环可多轮)。四处分别是:
+
+1. **实现 ↔ 审查**:Reviewer REQUEST CHANGES → 审查 `[~]`、实现退回 `[~]`,must-fix 当返工单;
+   Implementer 只改 must-fix(不重跑全 PLAN)→ 实现 `[x]` → Reviewer 复审。APPROVE 才 审查 `[x]`。
+2. **UI 验收 ↔ 人**(有界面才走):UI Spec 出 UI-SPEC → Implementer 实现 → 你截图/录屏回报 →
+   UI Spec 对 UI-ACCEPTANCE 逐屏判(每条 fail 带记号)。全过才 UI 规格 `[x]`;有失败你按修订重做再回报复验。
+3. **部署 ↔ 人**:Release Engineer 的 DEPLOY-STEPS 步骤带记号,你照做并回报命令输出/面板。某步失败:
+   环境侧就改步骤重做;若是代码/计划缺口(Interface Contract 漏项)则 flag back Implementer/Planner
+   (退回实现/计划),别在部署侧糊。全 Verify 通过才 部署 `[x]`。
+4. **测试 QA ↔ 人**:QA 出 QA-PLAN → 你照着测并回报 → QA 对 QA-RESULTS 逐例判(缺陷带记号)。
+   FAIL/有阻塞缺陷 → 测试 `[~]`、实现退回 `[~]`,Implementer 修后你重测;verdict 非 FAIL 且阻塞缺陷
+   全消才 测试 `[x]`。
+
+**功能完成判据:** 所有需要的阶段都 `[x]`,且审查 verdict 非 REQUEST CHANGES、(若走)UI 验收全过、
+(若走)部署已 Verify、(若走)QA verdict 非 FAIL → 完成最后一个必需阶段的 role 把 frontmatter
+`status` 翻 `done`,交 Product Manager 归档 + 记 Shipped。**哪些阶段不需要由 Planner 在 PLAN 阶段
+一次裁定**(把跳过的可选阶段——勘探/UI 规格/部署/测试——直接标 `[x] 不需要`),免得 `[ ]` 永远卡住完成。
+
 ## 用 /role-* 命令激活(slug 参数规范)
 
 每个 role 对应一个全局 slash 命令(装在 `~/.claude/`,所有项目可用)。本规范统一用
@@ -144,6 +170,35 @@ implementer / reviewer 这四个同名 role 命令互相覆盖):
 - 不带 slug 且 `features/` 下恰好只有一个 `status: in-progress` 的功能时,role 自动选它;
   有多个或没有则停下来问你(防止写错目录)。
 - slug 命名建议 `<两位序号>-<kebab>`,如 `01-user-auth`、`02-board-crud`,兼顾排序与可读。
+
+## 换棒:一 session 一 role,`/clear` 再激活下一个
+
+**一个 session 只扮演一个 role**,换棒不靠在同一对话里切角色(两份契约会打架、
+Reviewer 的 fresh eyes 会失效、上下文会爆),而是**清空上下文当新 session 用**:
+
+```
+/clear                          # 同一个终端里清空上下文 = 干净的新 session(不用关窗口重开)
+/role-app-reviewer 01-user-auth # 紧接着激活下一棒;它自己去读该读的上游 artifact
+```
+
+- **为什么零成本**:所有进度都在 artifact 里(HANDOFF、REVIEW/UI-ACCEPTANCE/DEPLOY-STEPS/
+  QA-RESULTS 的 `[ ]/[~]/[x]` 记号、各产物),`/clear` 清掉的只是会被新 role 从文件重新读回来的
+  东西——这正是"靠 artifact 不靠对话记忆"的回报。
+- **用 `/clear`,别用 `/compact`**:compact 会残留上一个角色的上下文,正好犯"契约打架 /
+  fresh eyes 失效"的毛病;clear 才是干净切。
+- **回上游验收也照此办**:复审 / re-accept / 重测就是"该上游 role 的又一次 session"——`/clear` →
+  `/role-app-reviewer <slug>`,新 role 读带 `[x]` 的产物即识别为复验,从断点接判。
+- **同一 role 续做**同理:`/clear` → 再开同名 role,靠 `[~]/[x]` 记号冷启动。
+- **两条命令不能合并成一次提交**(slash 命令只在消息开头生效),但 `/clear` 是即时的,连敲
+  `/clear`↵ 再 `/role-app-*`↵ 基本就是一个连贯动作,没有可感知停顿。
+
+为减少记忆负担,**每个 role 干完都会在末尾打印一条明确的接棒命令**,形如:
+`已完成 — 下一步:/role-app-xxx 02-xxx(切换前先 /clear)`。照着复制即可,不用自己回忆该开谁。
+
+**开场先握手,确认再干活**:用 `/role-app-xxx <slug>` 激活后,role **不会**直接闷头产出/改
+artifact,而是先用中文 1-3 行汇报"这是哪个功能、本 session 准备干什么",再问一句「有什么要先补充
+或调整的吗?」,**等你确认后才开始**。这样你激活时想先交代两句,不必等它跑完一轮才插得上话。
+握手只在 session 开头一次(不是每步都打断);纯查状态的提问会直接回答。
 
 ## 建议的起手顺序(别一上来全铺开)
 
